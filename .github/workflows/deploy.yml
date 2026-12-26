@@ -1,0 +1,86 @@
+# Pull requests: build the résumé (Typst) and the site (Astro) as a required check.
+# Pushes to main: build, deploy to GitHub Pages, then tag the deployed commit (vYYYY.MM.DD).
+# Repo settings → Pages → Source: "GitHub Actions".
+name: Deploy
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    # Docs-only changes do not alter the site, so they need no deployment and no tag.
+    paths-ignore:
+      - '.agents/**'
+      - '.github/pull_request_template.md'
+      - 'README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  # Never interrupt a deployment on main between "deployed" and "tagged".
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: typst-community/setup-typst@v4
+      - name: Build résumé PDF
+        run: make resume && cp build/alireza-hanifi-resume-en.pdf site/public/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Build site
+        working-directory: site
+        run: npm ci && npm run build
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  release:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the deployed commit and publish a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tags=$(gh api --paginate "repos/$GH_REPO/tags" --jq '.[] | "\(.name) \(.commit.sha)"')
+          if grep -q " $GITHUB_SHA$" <<< "$tags"; then
+            echo "This commit is already tagged."
+            exit 0
+          fi
+          # First deployment of a day: v2026.12.26; later ones: v2026.12.26.2, .3, ...
+          day="v$(TZ=Asia/Tehran date +%Y.%m.%d)"
+          tag=$day
+          n=1
+          while grep -qF "$tag " <<< "$tags"; do
+            n=$((n + 1))
+            tag="$day.$n"
+          done
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes

@@ -1,0 +1,344 @@
+---
+// "Chaos becomes a decision": what the owner does, drawn on a canvas. The words are general on
+// purpose; the bronze, silver and gold colours are a quiet nod to the medallion data model.
+// The inline SVG is the same story as a still picture, for browsers without JavaScript.
+import { profile, rich } from '../lib/profile';
+
+const zones = [
+  ['chaos', 'scattered'],
+  ['order', 'in line'],
+  ['clarity', 'in context'],
+  ['insight', 'what matters'],
+  ['decision', 'well made'],
+];
+
+// Still picture: seeded pseudo-random marks on a 1000 × 200 sheet.
+let seed = 7;
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const dot = (x: number, y: number) => `M${x.toFixed(1)} ${y.toFixed(1)}h0`;
+const lanes = (count: number, i: number) => 62 + (i * 112) / (count - 1);
+const row = (from: number, to: number, step: number, y: number, jitter: number) => {
+  let d = '';
+  for (let x = from; x < to; x += step) d += dot(x + (random() - 0.5) * jitter, y);
+  return d;
+};
+
+const raw = Array.from({ length: 110 }, () => dot(random() * 190, 56 + random() * 124)).join('');
+const bronze = Array.from({ length: 14 }, (_, i) => row(205 + random() * 20, 396, 34, lanes(14, i), 16)).join('');
+const silver = Array.from({ length: 7 }, (_, i) => row(410, 596, 17, lanes(7, i), 0)).join('');
+const gold = [78, 118, 158].map((y) => row(610, 800, 9, y, 0)).join('');
+const merge = [78, 118, 158].map((y) => `M800 ${y}C850 ${y} 850 118 900 118`).join('');
+---
+
+<figure class="pipeline" data-pipeline>
+  <figcaption class="sr-only">
+    Illustration: scattered points fall into order, then clarity, then insight, and end in one clear decision.
+  </figcaption>
+
+  <svg class="pipe-still" viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
+    <path class="gates" d="M200 0V200M400 0V200M600 0V200M800 0V200" />
+    <path class="raw" d={raw} />
+    <path class="bronze" d={bronze} />
+    <path class="silver" d={silver} />
+    <path class="gold" d={gold} />
+    <path class="merge" d={merge} />
+    <path class="decision" d="M896 118H945" />
+    <path class="end" d="M945 118h0" />
+  </svg>
+  <canvas aria-hidden="true"></canvas>
+
+  <ol class="pipe-labels mono" aria-hidden="true">
+    {zones.map(([name, state]) => (
+      <li><b>{name}</b><small>{state}</small></li>
+    ))}
+  </ol>
+
+  <p class="pipe-motto" set:html={rich(profile.basics.motto).replace(/strong>/g, 'em>')} />
+  <button class="pipe-toggle mono" type="button" aria-label="Pause animation" hidden>pause</button>
+</figure>
+
+<script>
+  const figure = document.querySelector<HTMLElement>('[data-pipeline]');
+  const canvas = figure?.querySelector('canvas');
+  const ctx = canvas?.getContext('2d');
+  const button = figure?.querySelector('button');
+
+  if (figure && canvas && ctx && button) run(figure, canvas, ctx, button);
+
+  function run(figure: HTMLElement, canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, button: HTMLButtonElement) {
+    const CROSSING = 18; // seconds from the left edge to the decision
+    const END = 0.945; // x of the decision dot, as a share of the width
+    const still = matchMedia('(prefers-reduced-motion: reduce)');
+
+    let W = 0;
+    let H = 0;
+    let top = 0; // particle area
+    let bottom = 0;
+    let n = 0;
+    let time = 40;
+    let last = 0;
+    let frame = 0;
+    let paused = false;
+    let onScreen = true;
+    let px = -999; // pointer
+    let py = -999;
+
+    // Per particle: four random seeds and the offset left by the pointer.
+    let seeds = new Float32Array(0);
+    let offset = new Float32Array(0);
+    const colour = { muted: '', ink: '', rule: '', bronze: '', silver: '', gold: '', accent: '' };
+
+    const clamp = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+    const ease = (v: number) => {
+      const t = clamp(v);
+      return t * t * (3 - 2 * t);
+    };
+    const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+
+    function readColours() {
+      const css = getComputedStyle(figure);
+      for (const key of Object.keys(colour) as (keyof typeof colour)[]) {
+        colour[key] = css.getPropertyValue(`--${key}`).trim();
+      }
+    }
+
+    function resize() {
+      const box = canvas.getBoundingClientRect();
+      const ratio = Math.min(devicePixelRatio || 1, 2);
+      W = box.width;
+      H = box.height;
+      canvas.width = Math.round(W * ratio);
+      canvas.height = Math.round(H * ratio);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      top = W < 600 ? 42 : 66;
+      bottom = H - 14;
+      // A multiple of 14, so that every lane stays evenly spaced across the loop.
+      const count = W < 600 ? 168 : 420;
+      if (count !== n) {
+        n = count;
+        seeds = new Float32Array(n * 4);
+        offset = new Float32Array(n * 2);
+        let s = 11;
+        for (let i = 0; i < seeds.length; i++) seeds[i] = (s = (s * 16807) % 2147483647) / 2147483647;
+      }
+      draw(0);
+    }
+
+    function mark(x: number, y: number, size: number, shape: number, fill: string, alpha: number) {
+      if (alpha <= 0.01) return;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = fill;
+      if (shape === 0) {
+        ctx.beginPath();
+        ctx.arc(x, y, size / 2, 0, 6.2832);
+        ctx.fill();
+      } else if (shape === 1) {
+        ctx.fillRect(x - size, y - 0.75, size * 2, 1.5);
+      } else {
+        ctx.fillRect(x - size / 2, y - size / 2, size, size);
+      }
+    }
+
+    function draw(dt: number) {
+      ctx.clearRect(0, 0, W, H);
+      const height = bottom - top;
+      const mid = top + height / 2;
+      const endX = W * END;
+      const small = W < 600;
+      const blend = W * 0.028; // half-width of the change at a gate
+      const settle = Math.exp(-dt * 2.5);
+      const follow = 1 - Math.exp(-dt * 12);
+
+      // Gates
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = colour.rule;
+      for (let g = 1; g < 5; g++) ctx.fillRect(Math.round((W * g) / 5), 8, 1, H - 16);
+
+      // Faint lane guides: 14 in bronze, 7 in silver.
+      for (let lane = 0; lane < 14; lane++) {
+        ctx.globalAlpha = 0.14;
+        ctx.fillStyle = colour.bronze;
+        ctx.fillRect(W * 0.215, top + (height * lane) / 13, W * 0.17, 1);
+        if (lane < 7) {
+          ctx.globalAlpha = 0.2;
+          ctx.fillStyle = colour.silver;
+          ctx.fillRect(W * 0.415, top + height * (lane / 7 + 1 / 14), W * 0.17, 1);
+        }
+      }
+
+      // Three gold streams bend into one line.
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = colour.gold;
+      ctx.globalAlpha = 0.3;
+      ctx.beginPath();
+      for (let lane = 0; lane < 3; lane++) {
+        const y = top + height * (0.12 + lane * 0.38);
+        ctx.moveTo(W * 0.62, y);
+        ctx.lineTo(W * 0.8, y);
+        // Same easing as the particles below, so they ride on the line.
+        for (let q = 1; q <= 16; q++) ctx.lineTo(W * (0.8 + q * 0.00625), mix(y, mid, ease((q * 0.00625 + 0.005) / 0.105)));
+      }
+      ctx.stroke();
+
+      for (let i = 0; i < n; i++) {
+        const a = seeds[i * 4];
+        const b = seeds[i * 4 + 1];
+        const c = seeds[i * 4 + 2];
+        const d = seeds[i * 4 + 3];
+
+        // Lanes: 14 bronze lanes pair up into 7 silver ones, which group into 3 gold ones.
+        const silverLane = i % 7;
+        const bronzeLane = silverLane * 2 + (i % 14 >= 7 ? 1 : 0);
+        const goldLane = silverLane < 2 ? 0 : silverLane < 5 ? 1 : 2;
+        const first = goldLane === 0 ? 0 : goldLane === 1 ? 2 : 5;
+        const members = goldLane === 1 ? 3 : 2;
+        const evenShift = (((silverLane - first) * 7) / members - silverLane) / n;
+
+        const u = (i / n + time / CROSSING) % 1;
+        const base = u * endX;
+        const s1 = ease((base - W * 0.2 + blend) / (2 * blend));
+        const s2 = ease((base - W * 0.4 + blend) / (2 * blend));
+        const s3 = ease((base - W * 0.6 + blend) / (2 * blend));
+        const s4 = ease((base + evenShift * endX - W * 0.795) / (W * 0.105)); // at the drawn x
+
+        const rawX = base + (c - 0.5) * (small ? 30 : 70) + Math.cos(time * (1.1 + d) + a * 6.28) * 10;
+        const rawY =
+          top - 4 + b * (height + 8) + Math.sin(time * (1.3 + c * 1.6) + d * 6.28) * 11 + Math.sin(time * 2.6 + a * 40) * 4;
+        const bronzeX = base + (c - 0.5) * (small ? 6 : 14);
+        const bronzeY = top + (height * bronzeLane) / 13 + Math.sin(time * 3 + a * 30) * 0.6;
+
+        let x = mix(rawX, bronzeX, s1);
+        let y = mix(rawY, bronzeY, s1);
+        x = mix(x, base, s2);
+        y = mix(y, top + height * (silverLane / 7 + 1 / 14), s2);
+        x += evenShift * endX * s3;
+        y = mix(y, top + height * (0.12 + goldLane * 0.38), s3);
+        y = mix(y, mid, s4);
+
+        // The pointer scatters loose data; modeled data hardly moves.
+        const dx = x - px;
+        const dy = y - py;
+        const distance = Math.hypot(dx, dy);
+        let tx = 0;
+        let ty = 0;
+        if (distance < 90 && distance > 0.1) {
+          const push = ((90 - distance) / distance) * 0.6 * (1 - s2 * 0.9);
+          tx = dx * push;
+          ty = dy * push;
+        }
+        const k = i * 2;
+        if (tx || ty) {
+          offset[k] += (tx - offset[k]) * follow;
+          offset[k + 1] += (ty - offset[k + 1]) * follow;
+        } else {
+          offset[k] *= settle;
+          offset[k + 1] *= settle;
+        }
+        x += offset[k];
+        y += offset[k + 1];
+
+        // Fade in at the left edge; dissolve into the decision line.
+        const fade = clamp(u * 25) * (1 - clamp((base - W * 0.87) / (W * 0.04)));
+        const shape = i % 3;
+
+        // Soft glow while passing a gate.
+        const gate = Math.round(base / (W / 5));
+        if (gate >= 1 && gate <= 3) {
+          const near = 1 - Math.abs(base - (W * gate) / 5) / blend;
+          if (near > 0) {
+            mark(x, y, small ? 7 : 9, 0, gate === 1 ? colour.bronze : gate === 2 ? colour.silver : colour.gold, near * 0.16);
+          }
+        }
+
+        mark(x, y, 2.5 + a * (small ? 2.5 : 4), shape, d < 0.35 ? colour.ink : colour.muted, (0.4 + c * 0.55) * (1 - s1) * fade);
+        // bronze: short dashes, so the lanes read as lanes
+        mark(x, y, small ? 2.6 : 3.6, 1, colour.bronze, s1 * (1 - s2) * fade);
+        mark(x, y, small ? 3 : 4, 2, colour.silver, s2 * (1 - s3) * fade);
+        mark(x, y, small ? 2.8 : 3.6, 2, colour.gold, s3 * (1 - s4) * fade);
+        mark(x, y, 3, 0, colour.accent, s4 * fade);
+      }
+
+      // The decision: one bright line and a pulsing point.
+      const pulse = (time % 2.5) / 2.5;
+      ctx.fillStyle = colour.accent;
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(W * 0.855, mid - 1.25, W * 0.02, 2.5);
+      ctx.globalAlpha = 0.7;
+      ctx.fillRect(W * 0.875, mid - 1.25, W * 0.015, 2.5);
+      ctx.globalAlpha = 1;
+      ctx.fillRect(W * 0.89, mid - 1.5, endX - W * 0.89, 3);
+      mark(endX, mid, 12, 0, colour.accent, 1);
+      ctx.strokeStyle = colour.accent;
+      ctx.lineWidth = 1.5;
+      ctx.globalAlpha = 0.6 * (1 - pulse);
+      ctx.beginPath();
+      ctx.arc(endX, mid, 6 + pulse * (small ? 9 : 16), 0, 6.2832);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    function tick(now: number) {
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      time += dt;
+      draw(dt);
+      frame = requestAnimationFrame(tick);
+    }
+
+    // Start or stop the loop to match the current conditions.
+    function sync() {
+      const go = !paused && onScreen && !document.hidden && !still.matches;
+      if (go && !frame) {
+        last = performance.now();
+        frame = requestAnimationFrame(tick);
+      } else if (!go && frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      button.hidden = still.matches;
+    }
+
+    function recolour() {
+      readColours();
+      draw(0);
+    }
+
+    readColours();
+    figure.classList.add('is-live');
+    resize();
+    sync();
+
+    new ResizeObserver(resize).observe(canvas);
+    new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting;
+      sync();
+    }).observe(figure);
+    new MutationObserver(recolour).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', recolour);
+    still.addEventListener('change', () => {
+      sync();
+      draw(0);
+    });
+    document.addEventListener('visibilitychange', sync);
+
+    figure.addEventListener('pointermove', (e) => {
+      if (still.matches || paused) return;
+      const box = canvas.getBoundingClientRect();
+      px = e.clientX - box.left;
+      py = e.clientY - box.top;
+    });
+    const release = () => {
+      px = py = -999;
+    };
+    figure.addEventListener('pointerleave', release);
+    figure.addEventListener('pointercancel', release);
+    figure.addEventListener('pointerup', (e) => e.pointerType === 'touch' && release());
+
+    button.addEventListener('click', () => {
+      paused = !paused;
+      button.textContent = paused ? 'play' : 'pause';
+      button.setAttribute('aria-label', paused ? 'Play animation' : 'Pause animation');
+      sync();
+    });
+  }
+</script>

@@ -1,0 +1,17 @@
+# Build output (regenerable)
+/build/
+node_modules/
+dist/
+.astro/
+.DS_Store
+.env
+# Copied in at build time from build/
+site/public/alireza-hanifi-resume-en.pdf
+
+# Local only: the original photos and the scripts that turn them into the site's images.
+# Only the finished images (site/public/) are tracked.
+/assets/photos/originals/
+/scripts/
+
+# Agent material lives in .agents/; tool-specific local folders stay out.
+/.claude/
